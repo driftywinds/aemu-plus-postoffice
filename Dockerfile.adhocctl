@@ -1,0 +1,47 @@
+# ── Stage 1: build ────────────────────────────────────────────────────────────
+# ubuntu:24.04 is multi-arch; on a Pi it pulls the arm64 variant automatically.
+# No pspdev toolchain is needed — the adhocctl server is plain C with only
+# a libsqlite3 dependency. The repo's own Dockerfile is for building PSP
+# client plugins and is NOT used here.
+FROM ubuntu:24.04 AS builder
+
+RUN apt-get update && \
+    apt-get install -y gcc make libsqlite3-dev git && \
+    rm -rf /var/lib/apt/lists/*
+
+WORKDIR /build
+
+# Clone only the latest commit (shallow) to keep the image small.
+RUN git clone --depth 1 https://github.com/Kethen/aemu.git
+
+# The Makefile expects ../dist/server to exist before it runs.
+RUN mkdir -p /build/aemu/dist/server
+
+WORKDIR /build/aemu/pspnet_adhocctl_server
+
+# Build just the server — this compiles main.c, user.c, status.c with gcc,
+# links libsqlite3, then moves the binary and copies database.db + www/ into
+# ../dist/server as per the Makefile.
+RUN make
+
+# ── Stage 2: runtime ──────────────────────────────────────────────────────────
+FROM ubuntu:24.04
+
+RUN apt-get update && \
+    apt-get install -y libsqlite3-0 && \
+    rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY --from=builder /build/aemu/dist/server/pspnet_adhocctl_server .
+COPY --from=builder /build/aemu/dist/server/database.db .
+# www/ contains status.html, style.css, server.js, and the fxparser library.
+# The server also writes www/status.xml here at runtime, so this directory
+# is mounted as a named Docker volume (see docker-compose.yml).
+COPY --from=builder /build/aemu/dist/server/www ./www/
+
+# TCP 27312 — adhocctl (peer discovery / group forming). This is the port
+# PPSSPP's "Ad hoc server" setting points to.
+EXPOSE 27312
+
+CMD ["./pspnet_adhocctl_server"]

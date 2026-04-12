@@ -1,0 +1,50 @@
+services:
+
+  # ── Data relay (already working) ────────────────────────────────────────────
+  # Handles actual game packet forwarding once players have found each other.
+  aemu_postoffice:
+    image: ghcr.io/driftywinds/aemu-postoffice
+    container_name: aemu_postoffice
+    restart: unless-stopped
+    ports:
+      - "27313:27313"
+      # Expose 27314 to the host loopback only — the status web page needs it,
+      # but it should not be reachable from the internet.
+      - "127.0.0.1:27314:27314"
+
+  # ── Adhocctl server (peer discovery) ────────────────────────────────────────
+  # Players connect here first to find each other and form groups.
+  # This is what PPSSPP's "Ad hoc server" setting points to.
+  # Builds from source on first run (clones from GitHub, takes a few minutes).
+  adhocctl:
+    image: ghcr.io/driftywinds/aemu
+    container_name: adhocctl
+    restart: unless-stopped
+    ports:
+      - "27312:27312"
+    volumes:
+      # The server writes www/status.xml into this volume at runtime.
+      # The status web page reads that same file from the other side.
+      - ./adhocctl_www:/app/www
+
+  # ── Status web page (optional) ──────────────────────────────────────────────
+  # Shows connected players and game groups at http://<pi-ip>:8080
+  # Also serves data.json for PPSSPP's built-in server browser.
+  #
+  # Uses host networking because server.js has 127.0.0.1:27314 hardcoded
+  # for postoffice data — this is the only way to reach it without modifying
+  # the source. Port 8080 is served directly on the host.
+  #
+  # To disable the status page, comment out this entire service block.
+  status_web:
+    image: node:lts-alpine
+    container_name: status_web
+    restart: unless-stopped
+    network_mode: host
+    working_dir: /app
+    command: node server.js
+    volumes:
+      # Mounts the same volume as adhocctl but at /app, so status.xml written
+      # by the C server at /app/www/status.xml appears here as /app/status.xml,
+      # which is where server.js reads it from.
+      - ./adhocctl_www:/app
