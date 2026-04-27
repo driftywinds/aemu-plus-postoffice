@@ -8,4 +8,4 @@ How to use :-
   7. forward ports `27312` and `27312`
   8. you can access live stats webpage on port `3059`
 
-Last working version of aemu and aemu-postoffice = `2026-03-29`
+Last working version of aemu and aemu-postoffice = `2026-04-27`
