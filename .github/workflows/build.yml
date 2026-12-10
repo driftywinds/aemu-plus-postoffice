@@ -1,0 +1,133 @@
+name: Build and Push aemu images to GHCR
+
+on:
+  workflow_dispatch:
+    inputs:
+      tags:
+        description: 'Extra comma-separated tags (e.g. "v0.2.0,test"). "latest" is always pushed.'
+        required: false
+        type: string
+        default: ''
+
+env:
+  REPO_URL: 'https://github.com/driftywinds/aemu-plus-postoffice'
+
+concurrency:
+  group: build-push
+  cancel-in-progress: false
+
+jobs:
+  build-and-push:
+    name: Build ${{ matrix.image }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      # A failure in one image should not cancel the other.
+      fail-fast: false
+      matrix:
+        include:
+          - image: aemu
+            dockerfile: Dockerfile.aemu
+            # This stage runs `git clone` of Kethen/aemu. Never cache it, or
+            # later runs would keep building the old source.
+            no_cache_filters: builder
+          - image: aemu-postoffice
+            dockerfile: Dockerfile
+            no_cache_filters: ''
+    env:
+      IMAGE_NAME: driftywinds/${{ matrix.image }}
+
+    steps:
+      - name: Checkout repository
+        # v4 branch commit — pinned so a mutable tag cannot change the code.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Generate tags
+        id: meta
+        env:
+          INPUT_TAGS: ${{ inputs.tags }}
+        run: |
+          IFS=',' read -ra TAG_ARRAY <<< "$INPUT_TAGS"
+          declare -A seen=([latest]=1)
+          ALL_TAGS="ghcr.io/${IMAGE_NAME}:latest"
+          VERSION="latest"
+          for tag in "${TAG_ARRAY[@]}"; do
+            tag="$(echo "$tag" | xargs)"
+            [[ -z "$tag" ]] && continue
+            if [[ ! "$tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+              echo "invalid tag: $tag" >&2
+              exit 1
+            fi
+            [[ -n "${seen[$tag]:-}" ]] && continue
+            seen[$tag]=1
+            ALL_TAGS="${ALL_TAGS},ghcr.io/${IMAGE_NAME}:${tag}"
+            # The version label uses the first extra tag, if there is one.
+            [[ "$VERSION" == "latest" ]] && VERSION="$tag"
+          done
+          echo "tags=$ALL_TAGS" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Generated tags: $ALL_TAGS"
+
+      - name: Build metadata
+        run: |
+          echo "BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+
+      - name: Set up QEMU
+        # Needed to run the arm64 build steps on an amd64 runner.
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        # v3 branch commit
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+
+      - name: Log in to GitHub Container Registry
+        # v3 branch commit
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push Docker image
+        # v5 branch commit
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        with:
+          context: .
+          file: ./${{ matrix.dockerfile }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          provenance: true
+          sbom: true
+          no-cache-filters: ${{ matrix.no_cache_filters }}
+          labels: |
+            org.opencontainers.image.title=${{ matrix.image }}
+            org.opencontainers.image.description=Built from ${{ env.REPO_URL }}
+            org.opencontainers.image.url=${{ env.REPO_URL }}
+            org.opencontainers.image.source=${{ env.REPO_URL }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.version }}
+            org.opencontainers.image.created=${{ env.BUILD_DATE }}
+          # Separate scopes so the two images don't overwrite each other's cache.
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+
+      - name: Summary
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+          DOCKERFILE: ${{ matrix.dockerfile }}
+        run: |
+          {
+            echo "## Build Summary: $IMAGE_NAME"
+            echo "**Repository:** $REPO_URL"
+            echo "**Commit:** ${GITHUB_SHA::7}"
+            echo "**Dockerfile:** $DOCKERFILE"
+            echo ""
+            echo "### Built Tags:"
+            echo "$TAGS" | tr ',' '\n' | sed 's/^/- /'
+          } >> "$GITHUB_STEP_SUMMARY"
