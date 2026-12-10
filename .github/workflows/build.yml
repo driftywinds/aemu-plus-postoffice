@@ -4,10 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       tags:
-        description: 'Extra comma-separated tags (e.g. "v0.2.0,test"). "latest" is always pushed.'
-        required: false
+        description: 'Comma-separated list of tags (e.g. "latest,v0.2.0")'
+        required: true
         type: string
-        default: ''
+        default: 'latest'
 
 env:
   REPO_URL: 'https://github.com/driftywinds/aemu-plus-postoffice'
@@ -53,9 +53,9 @@ jobs:
           INPUT_TAGS: ${{ inputs.tags }}
         run: |
           IFS=',' read -ra TAG_ARRAY <<< "$INPUT_TAGS"
-          declare -A seen=([latest]=1)
-          ALL_TAGS="ghcr.io/${IMAGE_NAME}:latest"
-          VERSION="latest"
+          declare -A seen=()
+          ALL_TAGS=""
+          VERSION=""
           for tag in "${TAG_ARRAY[@]}"; do
             tag="$(echo "$tag" | xargs)"
             [[ -z "$tag" ]] && continue
@@ -65,10 +65,14 @@ jobs:
             fi
             [[ -n "${seen[$tag]:-}" ]] && continue
             seen[$tag]=1
-            ALL_TAGS="${ALL_TAGS},ghcr.io/${IMAGE_NAME}:${tag}"
-            # The version label uses the first extra tag, if there is one.
-            [[ "$VERSION" == "latest" ]] && VERSION="$tag"
+            ALL_TAGS="${ALL_TAGS:+$ALL_TAGS,}ghcr.io/${IMAGE_NAME}:${tag}"
+            # The version label uses the first tag.
+            VERSION="${VERSION:-$tag}"
           done
+          if [[ -z "$ALL_TAGS" ]]; then
+            echo "tags input contained no usable tags" >&2
+            exit 1
+          fi
           echo "tags=$ALL_TAGS" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Generated tags: $ALL_TAGS"
